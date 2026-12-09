@@ -12,7 +12,7 @@ RUN npm run build
 # ==============================================================================
 # Stage 2: Prepare Cross-Platform Rust Agent Binaries (CI prebuilt or compiled)
 # ==============================================================================
-FROM docker.io/library/rust:1-bookworm AS agent-builder
+FROM docker.io/library/rust:1-trixie AS agent-builder
 
 WORKDIR /src/agent
 COPY agent/Cargo.toml agent/Cargo.lock* ./
@@ -43,9 +43,25 @@ RUN mkdir -p /out/binaries/linux/x86_64 \
     fi
 
 # ==============================================================================
-# Stage 3: FastAPI Policy Engine Runtime Image
+# Stage 3: Build Isolated Python Runtime Virtualenv (strip pip/packaging tools)
 # ==============================================================================
-FROM docker.io/library/python:3.12-slim-bookworm AS runtime
+FROM docker.io/library/python:3.12-slim-trixie AS python-builder
+
+WORKDIR /build
+COPY backend/requirements-runtime.txt ./
+RUN python3 -m venv /opt/venv && \
+    /opt/venv/bin/pip install --no-cache-dir --upgrade "pip>=26.2.0" && \
+    /opt/venv/bin/pip install --no-cache-dir -r requirements-runtime.txt && \
+    /opt/venv/bin/pip uninstall -y pip setuptools wheel 2>/dev/null || true && \
+    rm -rf /opt/venv/bin/pip* \
+           /opt/venv/lib/python3.12/site-packages/pip* \
+           /opt/venv/lib/python3.12/site-packages/setuptools* \
+           /opt/venv/lib/python3.12/site-packages/wheel*
+
+# ==============================================================================
+# Stage 4: Hardened FastAPI Policy Engine Runtime Image (Debian 13 Trixie)
+# ==============================================================================
+FROM docker.io/library/python:3.12-slim-trixie AS runtime
 
 LABEL org.opencontainers.image.source="https://github.com/BLS-ISP/ns8-advancedpolicymanager" \
       org.opencontainers.image.description="FastAPI Policy Engine, Admin Web GUI & Cross-Platform Client Binaries for NS8-AdvancedPolicyManager" \
@@ -54,6 +70,7 @@ LABEL org.opencontainers.image.source="https://github.com/BLS-ISP/ns8-advancedpo
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
+    PATH="/opt/venv/bin:${PATH}" \
     APM_PORT=8080 \
     APM_DATA_DIR=/data \
     APM_STATIC_DIR=/app/web_dist \
@@ -61,7 +78,17 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-RUN mkdir -p /data \
+# Apply latest Debian 13 Trixie security updates and remove base-image pip/ensurepip
+RUN apt-get update && \
+    DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends && \
+    rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/* && \
+    python3 -m pip uninstall -y pip setuptools wheel 2>/dev/null || true && \
+    rm -rf /usr/local/bin/pip* \
+           /usr/local/lib/python3.12/ensurepip \
+           /usr/local/lib/python3.12/site-packages/pip* \
+           /usr/local/lib/python3.12/site-packages/setuptools* \
+           /usr/local/lib/python3.12/site-packages/wheel* && \
+    mkdir -p /data \
              /app/web_dist \
              /app/agent_artifacts/binaries/linux/x86_64 \
              /app/agent_artifacts/binaries/windows/x86_64 \
@@ -70,9 +97,7 @@ RUN mkdir -p /data \
              /app/agent_artifacts/installers && \
     chmod 0777 /data
 
-COPY backend/requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt
-
+COPY --from=python-builder /opt/venv /opt/venv
 COPY backend/app ./app
 COPY --from=web-builder /web/dist /app/web_dist
 COPY --from=agent-builder /out/binaries/ /app/agent_artifacts/binaries/

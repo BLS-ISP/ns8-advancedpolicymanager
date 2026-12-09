@@ -12,7 +12,7 @@ RUN npm run build
 # ==============================================================================
 # Stage 2: Prepare NS8 imageroot (strip CRLF, clean bytecode, set permissions)
 # ==============================================================================
-FROM docker.io/library/alpine:3.20 AS imageroot-prep
+FROM docker.io/library/alpine:3.21 AS imageroot-prep
 
 COPY imageroot /imageroot
 RUN find /imageroot -name "__pycache__" -type d -exec rm -rf {} + && \

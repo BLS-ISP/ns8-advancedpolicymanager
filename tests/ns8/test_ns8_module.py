@@ -433,10 +433,19 @@ def test_containerfiles_and_build_script_compliance() -> None:
     assert "org.nethserver.images=" in cf_module
 
     cf_app = (REPO_ROOT / "Containerfile.app").read_text(encoding="utf-8")
+    assert "docker.io/library/python:3.12-slim-trixie" in cf_app
+    assert "bookworm" not in cf_app.lower()
+    assert "apt-get upgrade -y" in cf_app
+    assert "/opt/venv" in cf_app
+    assert "ensurepip" in cf_app
+    assert "requirements-runtime.txt" in cf_app
     assert "/app/web_dist" in cf_app
     assert "/app/agent_artifacts/binaries/linux/x86_64/ns8-policy-agent" in cf_app
     assert "/app/agent_artifacts/installers/" in cf_app
     assert '"uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080"' in cf_app
+
+    req_runtime = (REPO_ROOT / "backend" / "requirements-runtime.txt").read_text(encoding="utf-8")
+    assert "pytest" not in req_runtime.lower()
 
     build_sh = (REPO_ROOT / "build-images.sh").read_text(encoding="utf-8")
     assert build_sh.startswith("#!/bin/bash\n")

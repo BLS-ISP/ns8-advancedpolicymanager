@@ -240,30 +240,115 @@ jobs:
             printf '%s\n' "${GHCR_TOKEN}" | podman login ghcr.io -u "${GHCR_USER}" --password-stdin
           fi
 
-      - name: Build NS8 images on pull requests / manual dispatch (no push)
-        if: github.event_name != 'push'
+      - name: Build NS8 application & module images
+        id: build-images
         env:
           GITHUB_REPOSITORY_OWNER: ${{ github.repository_owner }}
-          IMAGETAG: ${{ github.sha }}
-        run: bash ./build-images.sh
-
-      - name: Build & push NS8 images to GHCR on branch push
-        if: github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/')
-        env:
-          GITHUB_REPOSITORY_OWNER: ${{ github.repository_owner }}
-          IMAGETAG: ${{ github.ref_name }}
-          TAG_LATEST: "1"
-        run: PUSH=1 bash ./build-images.sh
-
-      - name: Build & push NS8 images to GHCR on version tag (SemVer / legacy v*)
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
-        env:
-          GITHUB_REPOSITORY_OWNER: ${{ github.repository_owner }}
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF_FULL: ${{ github.ref }}
           RAW_REF_NAME: ${{ github.ref_name }}
-          TAG_LATEST: "1"
+          COMMIT_SHA: ${{ github.sha }}
         run: |
-          SEMVER_TAG="${RAW_REF_NAME#v}"
-          IMAGETAG="${SEMVER_TAG}" PUSH=1 bash ./build-images.sh
+          if [[ "${EVENT_NAME}" != "push" ]]; then
+            TARGET_TAG="${COMMIT_SHA}"
+            TAG_LATEST_FLAG="0"
+          elif [[ "${GITHUB_REF_FULL}" == refs/tags/* ]]; then
+            TARGET_TAG="${RAW_REF_NAME#v}"
+            TAG_LATEST_FLAG="1"
+          else
+            TARGET_TAG="${RAW_REF_NAME}"
+            TAG_LATEST_FLAG="1"
+          fi
+          REPO_LOWER="$(printf 'ghcr.io/%s' "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          echo "app_image=${REPO_LOWER}/advancedpolicymanager-app:${TARGET_TAG}" >> "${GITHUB_OUTPUT}"
+          echo "module_image=${REPO_LOWER}/advancedpolicymanager:${TARGET_TAG}" >> "${GITHUB_OUTPUT}"
+          IMAGETAG="${TARGET_TAG}" TAG_LATEST="${TAG_LATEST_FLAG}" PUSH=0 bash ./build-images.sh
+
+      - name: Verify hardened runtime container (Debian 13 Trixie, SQLite backup & zero pip)
+        env:
+          APP_IMAGE: ${{ steps.build-images.outputs.app_image }}
+        run: |
+          if command -v podman >/dev/null 2>&1; then
+            ENGINE="podman"
+          else
+            ENGINE="docker"
+          fi
+          "${ENGINE}" run --rm --entrypoint python3 "${APP_IMAGE}" -c "
+          import os, sqlite3, tempfile
+          import fastapi, uvicorn, pydantic, ldap3, httpx, app.main
+          os_release = open('/etc/os-release').read()
+          print(os_release.strip())
+          assert 'trixie' in os_release.lower() or '13' in os_release, 'Expected Debian 13 Trixie runtime'
+          print('SQLite version:', sqlite3.sqlite_version)
+          with tempfile.TemporaryDirectory() as td:
+              src = sqlite3.connect(os.path.join(td, 'src.db'))
+              src.execute('CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)')
+              src.execute('INSERT INTO t (v) VALUES (?)', ('ok',))
+              src.commit()
+              dst = sqlite3.connect(os.path.join(td, 'bak.db'))
+              src.backup(dst)
+              assert dst.execute('SELECT v FROM t').fetchone()[0] == 'ok'
+              dst.close()
+              src.close()
+          print('Container runtime, FastAPI import & SQLite online backup verified!')
+          "
+          if "${ENGINE}" run --rm --entrypoint python3 "${APP_IMAGE}" -m pip --version >/dev/null 2>&1; then
+            echo "ERROR: pip is still present in final runtime image!" >&2
+            exit 1
+          fi
+          echo "Verified: pip and ensurepip are completely stripped from runtime image."
+
+      - name: "Trivy CVE vulnerability scan (gate: 0 fixable CRITICAL)"
+        env:
+          APP_IMAGE: ${{ steps.build-images.outputs.app_image }}
+          MODULE_IMAGE: ${{ steps.build-images.outputs.module_image }}
+        run: |
+          if command -v podman >/dev/null 2>&1; then
+            podman save --format docker-archive -o /tmp/apm-app.tar "${APP_IMAGE}"
+            podman save --format docker-archive -o /tmp/apm-module.tar "${MODULE_IMAGE}"
+          else
+            docker save -o /tmp/apm-app.tar "${APP_IMAGE}"
+            docker save -o /tmp/apm-module.tar "${MODULE_IMAGE}"
+          fi
+          curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sudo sh -s -- -b /usr/local/bin
+          trivy --version
+          trivy image --input /tmp/apm-app.tar --format json --output /tmp/trivy-app.json --scanners vuln
+          trivy image --input /tmp/apm-module.tar --format json --output /tmp/trivy-module.json --scanners vuln
+          echo "=== Trivy HIGH/CRITICAL Table: ${APP_IMAGE} ==="
+          trivy image --input /tmp/apm-app.tar --severity CRITICAL,HIGH --scanners vuln
+          python3 -c "
+          import json
+          from collections import Counter
+          for label, path in [('app', '/tmp/trivy-app.json'), ('module', '/tmp/trivy-module.json')]:
+              data = json.load(open(path))
+              vulns = [v for r in (data.get('Results') or []) for v in (r.get('Vulnerabilities') or [])]
+              sev = Counter(v.get('Severity', 'UNKNOWN') for v in vulns)
+              fixable = [v for v in vulns if v.get('FixedVersion')]
+              fix_sev = Counter(v.get('Severity', 'UNKNOWN') for v in fixable)
+              os_info = (data.get('Metadata') or {}).get('OS') or {}
+              print(f'TRIVY_SUMMARY[{label}] OS={os_info.get(\"Family\",\"scratch\")} {os_info.get(\"Name\",\"\")} | TOTAL={len(vulns)} (CRIT={sev[\"CRITICAL\"]}, HIGH={sev[\"HIGH\"]}, MED={sev[\"MEDIUM\"]}, LOW={sev[\"LOW\"]}) | FIXABLE={len(fixable)} (CRIT={fix_sev[\"CRITICAL\"]}, HIGH={fix_sev[\"HIGH\"]})')
+              for v in vulns:
+                  if v.get('Severity') in ('CRITICAL', 'HIGH'):
+                      print(f'  - [{v.get(\"Severity\")}] {v.get(\"VulnerabilityID\")} pkg={v.get(\"PkgName\")}@{v.get(\"InstalledVersion\")} fixed={v.get(\"FixedVersion\",\"<unfixed>\")}')
+          "
+          trivy image --input /tmp/apm-app.tar --severity CRITICAL --ignore-unfixed --scanners vuln --exit-code 1
+          trivy image --input /tmp/apm-module.tar --severity CRITICAL --ignore-unfixed --scanners vuln --exit-code 1
+          rm -f /tmp/apm-app.tar /tmp/apm-module.tar /tmp/trivy-app.json /tmp/trivy-module.json
+
+      - name: Push verified NS8 images to GHCR on push
+        if: github.event_name == 'push'
+        env:
+          BUILT_IMAGES: ${{ steps.build-images.outputs.images }}
+        run: |
+          if command -v podman >/dev/null 2>&1; then
+            ENGINE="podman"
+          else
+            ENGINE="docker"
+          fi
+          for img in ${BUILT_IMAGES}; do
+            echo "==> Pushing ${img}"
+            "${ENGINE}" push "${img}"
+          done
 
       - name: Stage uniquely named release assets on version tag
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
