@@ -21,6 +21,8 @@ import {
 import { mapState, mapActions } from "vuex";
 import to from "./utils/to";
 
+const VALID_PAGES = ["status", "settings", "about"];
+
 export default {
   name: "App",
   components: {
@@ -32,26 +34,64 @@ export default {
     ...mapState(["instanceName", "core"]),
   },
   created() {
-    const core = window.parent && window.parent.core ? window.parent.core : null;
+    let core = null;
+    try {
+      core = window.parent && window.parent.core ? window.parent.core : null;
+    } catch (_) {
+      core = null;
+    }
     this.setCoreInStore(core);
 
-    const hashMatch = window.parent
-      ? /#\/apps\/([a-zA-Z0-9_-]+)/.exec(window.parent.location.hash)
-      : null;
+    let hashMatch = null;
+    try {
+      if (window.parent && window.parent.location) {
+        hashMatch = /#\/apps\/([a-zA-Z0-9_-]+)/.exec(
+          window.parent.location.hash
+        );
+      }
+    } catch (_) {
+      hashMatch = null;
+    }
     const detectedInstance = hashMatch ? hashMatch[1] : "advancedpolicymanager1";
     this.setInstanceNameInStore(detectedInstance);
 
+    // Listen to parent-frame route change events dispatched by QueryParamService
+    window.addEventListener("changeRoute", this.onChangeRoute, false);
+
     if (core && core.$root) {
-      core.$root.$on("changeLocale", (lang) => {
-        if (lang && this.$i18n) {
-          this.$i18n.locale = lang;
-        }
-      });
-      core.$root.$on("toggleMobileSideMenu", () => {
-        this.setAppSideMenuShownInStore(!this.$store.state.isAppSideMenuShown);
-      });
+      core.$root.$on("changeLocale", this.onChangeLocale);
+      core.$root.$on("toggleMobileSideMenu", this.onToggleMobileSideMenu);
+      // Configure NS8 global keyboard shortcuts inside the app iframe
+      core.$root.$emit("configureKeyboardShortcuts", window);
       this.listenToClusterEvents(core);
       this.retrieveInstalledModules();
+    }
+
+    // Honor deep links such as ?page=settings or ?page=about on initial load
+    try {
+      const queryParams = this.getQueryParamsForApp();
+      const requestedPage = queryParams && queryParams.page;
+      if (requestedPage && VALID_PAGES.includes(requestedPage)) {
+        const targetPath = `/${requestedPage}`;
+        if (this.$route.path !== targetPath) {
+          this.$router.replace(targetPath).catch(() => {});
+        }
+      }
+    } catch (_) {
+      // Graceful fallback when running standalone without a parent frame
+    }
+  },
+  beforeDestroy() {
+    window.removeEventListener("changeRoute", this.onChangeRoute, false);
+    if (this.core && this.core.$root) {
+      this.core.$root.$off("changeLocale", this.onChangeLocale);
+      this.core.$root.$off("toggleMobileSideMenu", this.onToggleMobileSideMenu);
+      if (this.instanceName) {
+        this.core.$root.$off(
+          `${this.instanceName}-task-completed`,
+          this.onModuleTaskCompleted
+        );
+      }
     }
   },
   methods: {
@@ -61,6 +101,24 @@ export default {
       "setCoreInStore",
       "setAppSideMenuShownInStore",
     ]),
+    onChangeRoute(e) {
+      const requestedPage = e && e.detail ? String(e.detail) : "status";
+      const targetPage = VALID_PAGES.includes(requestedPage)
+        ? requestedPage
+        : "status";
+      const targetPath = `/${targetPage}`;
+      if (this.$route.path !== targetPath) {
+        this.$router.replace(targetPath).catch(() => {});
+      }
+    },
+    onChangeLocale(lang) {
+      if (lang && this.$i18n) {
+        this.$i18n.locale = lang;
+      }
+    },
+    onToggleMobileSideMenu() {
+      this.setAppSideMenuShownInStore(!this.$store.state.isAppSideMenuShown);
+    },
     listenToClusterEvents(core) {
       core.$root.$on(
         `${this.instanceName}-task-completed`,

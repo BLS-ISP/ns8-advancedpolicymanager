@@ -1,12 +1,16 @@
 {
-  "name": "AdvancedPolicyManager",
+  "name": "Advanced Policy Manager",
   "upstream_name": "NS8 AdvancedPolicyManager",
   "description": {
     "en": "Central policy, privilege, and workstation configuration manager for Windows, Linux, and macOS with NS8 Samba AD and OpenLDAP integration",
-    "de": "Zentrale Richtlinien-, Berechtigungs- und Arbeitsplatz-Verwaltung für Windows, Linux und macOS mit NS8 Samba-AD- und OpenLDAP-Integration"
+    "de": "Zentrale Richtlinien-, Berechtigungs- und Arbeitsplatz-Verwaltung für Windows, Linux und macOS mit NS8 Samba-AD- und OpenLDAP-Integration",
+    "it": "Gestione centralizzata di policy, privilegi e configurazioni per workstation Windows, Linux e macOS con integrazione NS8 Samba AD e OpenLDAP",
+    "fr": "Gestionnaire centralisé de stratégies, de privilèges et de postes de travail Windows, Linux et macOS avec intégration NS8 Samba AD et OpenLDAP",
+    "es": "Gestor centralizado de políticas, privilegios y estaciones de trabajo Windows, Linux y macOS con integración de NS8 Samba AD y OpenLDAP"
   },
   "categories": [
     "security",
+    "system_administration",
     "monitoring"
   ],
   "authors": [
@@ -19,7 +23,7 @@
     "documentation_url": "https://github.com/BLS-ISP/ns8-advancedpolicymanager#readme",
     "bug_url": "https://github.com/BLS-ISP/ns8-advancedpolicymanager/issues",
     "code_url": "https://github.com/BLS-ISP/ns8-advancedpolicymanager",
-    "terms_url": "https://github.com/BLS-ISP/ns8-advancedpolicymanager/blob/main/LICENSE",
+    "terms_url": "https://github.com/BLS-ISP/ns8-advancedpolicymanager/blob/main/PRIVACY.md",
     "relnotes_url": "https://github.com/BLS-ISP/ns8-advancedpolicymanager/releases"
   },
   "source": "ghcr.io/bls-isp/advancedpolicymanager"

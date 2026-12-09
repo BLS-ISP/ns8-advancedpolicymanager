@@ -3,5 +3,6 @@
 import os
 from pathlib import Path
 
-backup_path = Path(os.environ.get("APM_STATE_BACKUP_FILE", "apm.db.bak"))
+default_backup_path = Path(os.environ.get("AGENT_STATE_DIR", ".")) / "apm.db.bak"
+backup_path = Path(os.environ.get("APM_STATE_BACKUP_FILE") or str(default_backup_path))
 backup_path.unlink(missing_ok=True)

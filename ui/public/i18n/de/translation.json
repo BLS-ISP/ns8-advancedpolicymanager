@@ -38,7 +38,23 @@
     "inactive": "Inaktiv",
     "enabled": "Aktiviert",
     "disabled": "Deaktiviert",
-    "failed": "Fehlgeschlagen"
+    "failed": "Fehlgeschlagen",
+    "backup": "Backup",
+    "no_backup_configured": "Kein Backup konfiguriert",
+    "go_to_backup": "Zu den Backups",
+    "backup_repository": "Repository",
+    "backup_success": "Erfolgreich",
+    "backup_not_run": "Backup wurde noch nicht ausgeführt",
+    "backup_error": "Fehler",
+    "backup_completed": "Abgeschlossen",
+    "backup_duration": "Dauer",
+    "backup_total_size": "Gesamtgröße",
+    "backup_total_file_count": "Dateianzahl",
+    "show_more": "Mehr anzeigen",
+    "backup_uncertain": "Einige Backups sind fehlgeschlagen oder ausstehend",
+    "system_logs": "Protokolle",
+    "system_logs_description": "Systemprotokolle für {name} anzeigen",
+    "go_to_system_logs": "Zu den Systemprotokollen"
   },
   "settings": {
     "title": "Einstellungen",
@@ -89,6 +105,8 @@
     "website": "Webseite",
     "bug_tracker": "Fehler melden",
     "source_code": "Quellcode",
+    "release_notes": "Versionshinweise",
+    "terms": "Datenschutz & Bedingungen",
     "authors": "Autoren",
     "categories": "Kategorien"
   },
@@ -121,9 +139,11 @@
     "cannot_retrieve_configuration": "Modulkonfiguration kann nicht abgerufen werden",
     "cannot_retrieve_status": "Modulstatus kann nicht abgerufen werden",
     "cannot_configure_module": "Modulkonfiguration kann nicht gespeichert werden",
+    "401": "Authentifizierung erforderlich",
     "403": "Vorgang nicht autorisiert",
     "404": "Ressource nicht gefunden",
     "network_error": "Netzwerkfehler",
+    "network_timeout": "Zeitüberschreitung bei der Netzwerkanfrage",
     "generic_error": "Ein unerwarteter Fehler ist aufgetreten"
   }
 }

@@ -1,0 +1,8 @@
+#!/usr/bin/env python3
+
+import subprocess
+
+SERVICE_NAME = "advancedpolicymanager.service"
+
+subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
+subprocess.run(["systemctl", "--user", "try-restart", SERVICE_NAME], check=True)

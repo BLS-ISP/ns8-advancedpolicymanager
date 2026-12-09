@@ -8,7 +8,7 @@ export default new Vuex.Store({
     instanceName: "",
     instanceLabel: "",
     core: null,
-    appName: "advancedpolicymanager",
+    appName: "Advanced Policy Manager",
     isAppSideMenuShown: false,
   },
   getters: {

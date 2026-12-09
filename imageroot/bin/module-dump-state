@@ -5,7 +5,8 @@ import subprocess
 from pathlib import Path
 
 CONTAINER_NAME = "advancedpolicymanager-app"
-BACKUP_PATH = Path(os.environ.get("APM_STATE_BACKUP_FILE", "apm.db.bak"))
+DEFAULT_BACKUP_PATH = Path(os.environ.get("AGENT_STATE_DIR", ".")) / "apm.db.bak"
+BACKUP_PATH = Path(os.environ.get("APM_STATE_BACKUP_FILE") or str(DEFAULT_BACKUP_PATH))
 
 inspect_res = subprocess.run(
     ["podman", "inspect", "-f", "{{.State.Running}}", CONTAINER_NAME],

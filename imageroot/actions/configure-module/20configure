@@ -5,8 +5,21 @@ import json
 import os
 import secrets
 import sys
+from pathlib import Path
 import agent
 from agent.ldapproxy import Ldapproxy
+
+LEGACY_SECRET_AND_LDAP_KEYS = (
+    "JWT_SECRET",
+    "BOOTSTRAP_ADMIN_PASSWORD_HASH",
+    "LDAP_BIND_PASSWORD",
+    "LDAP_HOST",
+    "LDAP_PORT",
+    "LDAP_SCHEMA",
+    "LDAP_TLS",
+    "LDAP_BASE_DN",
+    "LDAP_BIND_DN",
+)
 
 
 def hash_pbkdf2_password(password: str, iterations: int = 260000) -> str:
@@ -20,11 +33,52 @@ def hash_pbkdf2_password(password: str, iterations: int = 260000) -> str:
     return f"pbkdf2:sha256:{iterations}${salt}${dk}"
 
 
-def rewrite_ldap_host(raw_host: str) -> str:
-    cleaned = (raw_host or "").strip()
-    if cleaned in ("127.0.0.1", "localhost"):
-        return "10.0.2.2"
-    return cleaned
+def get_secrets_path() -> Path:
+    return Path(os.environ.get("AGENT_STATE_DIR", ".")) / "secrets.env"
+
+
+def read_env_file(path: Path) -> dict[str, str]:
+    values: dict[str, str] = {}
+    if not path.is_file():
+        return values
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in raw_line:
+            continue
+        key, val = raw_line.split("=", 1)
+        key = key.strip()
+        if key:
+            values[key] = val
+    return values
+
+
+def write_env_file_atomic(path: Path, data: dict[str, str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.parent / f".{path.name}.{os.getpid()}.{secrets.token_hex(6)}.tmp"
+    lines = [
+        f"{key}={str(value).replace(chr(13), '').replace(chr(10), '')}"
+        for key, value in data.items()
+    ]
+    content = ("\n".join(lines) + "\n") if lines else ""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0)
+    old_umask = os.umask(0o077)
+    try:
+        fd = os.open(str(tmp_path), flags, 0o600)
+        with os.fdopen(fd, "wb") as fp:
+            fp.write(content.encode("utf-8"))
+            fp.flush()
+            os.fsync(fp.fileno())
+        if os.name != "nt":
+            os.chmod(str(tmp_path), 0o600)
+        os.replace(str(tmp_path), str(path))
+    except BaseException:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    finally:
+        os.umask(old_umask)
 
 
 data = json.load(sys.stdin)
@@ -44,38 +98,25 @@ apm_public_url = f"{scheme}://{host}"
 if ldap_domain:
     agent.bind_user_domains([ldap_domain])
     domain_info = Ldapproxy().get_domain(ldap_domain)
-    ldap_host = rewrite_ldap_host(str(domain_info.get("host", "127.0.0.1")))
-    ldap_port = str(domain_info.get("port", ""))
-    ldap_schema = str(domain_info.get("schema", "ad"))
-    ldap_tls = (
-        "true"
-        if str(domain_info.get("tls", False)).strip().lower() in ("1", "true", "yes", "on")
-        else "false"
-    )
-    ldap_base_dn = str(domain_info.get("base_dn", ""))
-    ldap_bind_dn = str(domain_info.get("bind_dn", ""))
-    ldap_bind_password = str(domain_info.get("bind_password", ""))
-
+    agent.assert_exp(isinstance(domain_info, dict) and bool(domain_info))
     agent.set_env("LDAP_MODE", "ldapproxy")
     agent.set_env("LDAP_DOMAIN", ldap_domain)
-    agent.set_env("LDAP_SCHEMA", ldap_schema)
-    agent.set_env("LDAP_HOST", ldap_host)
-    agent.set_env("LDAP_PORT", ldap_port)
-    agent.set_env("LDAP_TLS", ldap_tls)
-    agent.set_env("LDAP_BASE_DN", ldap_base_dn)
-    agent.set_env("LDAP_BIND_DN", ldap_bind_dn)
-    agent.set_env("LDAP_BIND_PASSWORD", ldap_bind_password)
 else:
     agent.bind_user_domains([])
     agent.set_env("LDAP_MODE", "mock")
     agent.set_env("LDAP_DOMAIN", "")
-    agent.set_env("LDAP_SCHEMA", "")
-    agent.set_env("LDAP_HOST", "")
-    agent.set_env("LDAP_PORT", "")
-    agent.set_env("LDAP_TLS", "false")
-    agent.set_env("LDAP_BASE_DN", "")
-    agent.set_env("LDAP_BIND_DN", "")
-    agent.set_env("LDAP_BIND_PASSWORD", "")
+
+secrets_path = get_secrets_path()
+secrets_data = read_env_file(secrets_path)
+if not secrets_data.get("JWT_SECRET"):
+    secrets_data["JWT_SECRET"] = os.environ.get("JWT_SECRET", "").strip() or secrets.token_hex(32)
+if bootstrap_admin_password:
+    secrets_data["BOOTSTRAP_ADMIN_PASSWORD_HASH"] = hash_pbkdf2_password(bootstrap_admin_password)
+elif not secrets_data.get("BOOTSTRAP_ADMIN_PASSWORD_HASH"):
+    legacy_hash = os.environ.get("BOOTSTRAP_ADMIN_PASSWORD_HASH", "").strip()
+    if legacy_hash:
+        secrets_data["BOOTSTRAP_ADMIN_PASSWORD_HASH"] = legacy_hash
+write_env_file_atomic(secrets_path, secrets_data)
 
 agent.set_env("TRAEFIK_HOST", host)
 agent.set_env("TRAEFIK_HTTP2HTTPS", "true" if http2https else "false")
@@ -85,16 +126,13 @@ agent.set_env("APM_DATA_DIR", os.environ.get("APM_DATA_DIR", "/data"))
 agent.set_env("APM_STATIC_DIR", os.environ.get("APM_STATIC_DIR", "/app/web_dist"))
 agent.set_env("APM_AGENT_ARTIFACTS_DIR", os.environ.get("APM_AGENT_ARTIFACTS_DIR", "/app/agent_artifacts"))
 agent.set_env("APM_PUBLIC_URL", apm_public_url)
-
-if not os.environ.get("JWT_SECRET"):
-    agent.set_env("JWT_SECRET", secrets.token_hex(32))
-
 agent.set_env("ADMIN_GROUPS", admin_groups)
 agent.set_env("BOOTSTRAP_ADMIN_ENABLED", "true" if bootstrap_admin_enabled else "false")
 agent.set_env("BOOTSTRAP_ADMIN_USERNAME", bootstrap_admin_username)
 
-if bootstrap_admin_password:
-    agent.set_env("BOOTSTRAP_ADMIN_PASSWORD_HASH", hash_pbkdf2_password(bootstrap_admin_password))
+for legacy_key in LEGACY_SECRET_AND_LDAP_KEYS:
+    if legacy_key in os.environ:
+        agent.unset_env(legacy_key)
 
 agent.dump_env()
 

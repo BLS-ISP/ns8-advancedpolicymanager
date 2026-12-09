@@ -70,26 +70,21 @@
               <template slot="text-right">{{ $t("common.enabled") }}</template>
             </NsToggle>
 
-            <!-- NS8 User Domain Dropdown -->
+            <!-- NS8 User Domain Selector -->
             <div class="mg-bottom-md">
-              <cv-select
-                v-model="form.ldap_domain"
-                :label="$t('settings.ldap_domain')"
+              <NsComboBox
+                v-model="selectedLdapDomain"
+                :options="userDomainComboOptions"
+                :title="$t('settings.ldap_domain')"
+                :label="$t('settings.ldap_domain_placeholder')"
                 :helper-text="$t('settings.ldap_domain_helper')"
+                :clear-filter-label="$t('settings.clear_selection')"
+                :auto-filter="true"
+                :auto-highlight="true"
+                :margin-bottom-on-open="true"
                 :disabled="loading.configureModule"
-                @change="onDomainChanged"
-              >
-                <cv-select-option value="">
-                  {{ $t("settings.no_user_domain") }}
-                </cv-select-option>
-                <cv-select-option
-                  v-for="domainOption in normalizedUserDomains"
-                  :key="domainOption.value"
-                  :value="domainOption.value"
-                >
-                  {{ domainOption.label }}
-                </cv-select-option>
-              </cv-select>
+                @change="onDomainSelected"
+              />
             </div>
 
             <!-- Live LDAP/AD Group Discovery & Multi-Select -->
@@ -261,6 +256,8 @@ import {
 import { mapState } from "vuex";
 import to from "../utils/to";
 
+const NO_DOMAIN_VALUE = "__none__";
+
 function parseCsvGroups(raw) {
   if (!raw) {
     return [];
@@ -292,11 +289,17 @@ export default {
   },
   data() {
     return {
+      q: {
+        page: "settings",
+      },
+      urlCheckInterval: null,
       Save20,
       Renew16,
       saveSucceeded: false,
       passwordAlreadyConfigured: false,
       userDomains: [],
+      configuredLdapDomain: "",
+      selectedLdapDomain: "",
       discoveredGroups: [],
       selectedAdminGroups: ["Domain Admins", "admins"],
       discoveryWarning: "",
@@ -350,6 +353,35 @@ export default {
           return null;
         })
         .filter((item) => item && item.value);
+    },
+    userDomainComboOptions() {
+      const options = [
+        {
+          name: NO_DOMAIN_VALUE,
+          label: this.$t("settings.no_user_domain"),
+          value: NO_DOMAIN_VALUE,
+        },
+      ];
+      const seen = new Set();
+      for (const domainOption of this.normalizedUserDomains) {
+        if (!domainOption.value || seen.has(domainOption.value)) {
+          continue;
+        }
+        seen.add(domainOption.value);
+        options.push({
+          name: domainOption.value,
+          label: domainOption.label,
+          value: domainOption.value,
+        });
+      }
+      if (this.configuredLdapDomain && !seen.has(this.configuredLdapDomain)) {
+        options.push({
+          name: this.configuredLdapDomain,
+          label: this.configuredLdapDomain,
+          value: this.configuredLdapDomain,
+        });
+      }
+      return options;
     },
     adminGroupOptions() {
       const options = [];
@@ -409,6 +441,43 @@ export default {
         .slice(0, 8);
     },
   },
+  beforeRouteEnter(toRoute, fromRoute, next) {
+    next((vm) => {
+      try {
+        if (
+          window.parent &&
+          window.parent.core &&
+          window.parent.core.$route &&
+          window.parent.core.$router
+        ) {
+          vm.watchQueryData(vm);
+          vm.urlCheckInterval = vm.initUrlBindingForApp(vm, vm.q.page);
+        }
+      } catch (_) {
+        // Standalone preview without NS8 parent frame
+      }
+    });
+  },
+  beforeRouteLeave(toRoute, fromRoute, next) {
+    if (this.urlCheckInterval) {
+      clearInterval(this.urlCheckInterval);
+      this.urlCheckInterval = null;
+    }
+    next();
+  },
+  mounted() {
+    if (!this.loading.getConfiguration) {
+      this.$nextTick(() => {
+        this.selectedLdapDomain = this.form.ldap_domain || NO_DOMAIN_VALUE;
+      });
+    }
+  },
+  beforeDestroy() {
+    if (this.urlCheckInterval) {
+      clearInterval(this.urlCheckInterval);
+      this.urlCheckInterval = null;
+    }
+  },
   watch: {
     instanceName: {
       immediate: true,
@@ -450,6 +519,15 @@ export default {
         this.selectedAdminGroups = [...this.selectedAdminGroups, clean];
       }
     },
+    onDomainSelected(val) {
+      const normalized =
+        !val || val === NO_DOMAIN_VALUE ? "" : String(val).trim();
+      const changed = this.form.ldap_domain !== normalized;
+      this.form.ldap_domain = normalized;
+      if (changed) {
+        this.onDomainChanged();
+      }
+    },
     onDomainChanged() {
       this.discoveryWarning = "";
       if (this.form.ldap_domain) {
@@ -460,8 +538,10 @@ export default {
     },
     async discoverDomainGroups(domainName) {
       const cleanDomain = String(domainName || "").trim();
-      if (!cleanDomain) {
-        this.discoveredGroups = [];
+      if (!cleanDomain || !this.core || !this.core.$root) {
+        if (!cleanDomain) {
+          this.discoveredGroups = [];
+        }
         return;
       }
 
@@ -546,6 +626,9 @@ export default {
       return isValid;
     },
     async getConfiguration() {
+      if (!this.core || !this.core.$root) {
+        return;
+      }
       this.loading.getConfiguration = true;
       const taskAction = "get-configuration";
       const eventId = this.getUuid();
@@ -572,6 +655,9 @@ export default {
 
       if (err) {
         this.loading.getConfiguration = false;
+        this.$nextTick(() => {
+          this.selectedLdapDomain = this.form.ldap_domain || NO_DOMAIN_VALUE;
+        });
         this.createErrorNotificationForApp(
           err,
           this.$t("task.cannot_create_task", { action: taskAction })
@@ -581,8 +667,12 @@ export default {
     getConfigurationAborted(taskResult, taskContext) {
       console.error(`${taskContext.action} aborted`, taskResult);
       this.loading.getConfiguration = false;
+      this.$nextTick(() => {
+        this.selectedLdapDomain = this.form.ldap_domain || NO_DOMAIN_VALUE;
+      });
     },
     getConfigurationCompleted(taskContext, taskResult) {
+      let resolvedDomain = this.form.ldap_domain || "";
       if (taskResult && taskResult.output) {
         const cfg = taskResult.output;
         this.form.host = cfg.host || "";
@@ -593,11 +683,13 @@ export default {
           ? cfg.user_domains
           : [];
 
-        let resolvedDomain = cfg.ldap_domain || "";
+        resolvedDomain = cfg.ldap_domain || "";
         if (!resolvedDomain && !cfg.host && this.normalizedUserDomains.length === 1) {
           resolvedDomain = this.normalizedUserDomains[0].value;
         }
+        this.configuredLdapDomain = resolvedDomain;
         this.form.ldap_domain = resolvedDomain;
+        this.selectedLdapDomain = "";
 
         const parsedGroups = parseCsvGroups(
           cfg.admin_groups !== undefined ? cfg.admin_groups : "Domain Admins,admins"
@@ -625,10 +717,16 @@ export default {
         }
       }
       this.loading.getConfiguration = false;
+      this.$nextTick(() => {
+        this.selectedLdapDomain = resolvedDomain || NO_DOMAIN_VALUE;
+      });
     },
     async configureModule() {
       this.saveSucceeded = false;
       if (!this.validateForm()) {
+        return;
+      }
+      if (!this.core || !this.core.$root) {
         return;
       }
 

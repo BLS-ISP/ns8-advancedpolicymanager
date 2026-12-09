@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+
+import os
+import secrets
+import sys
+from pathlib import Path
+import agent
+from agent.ldapproxy import Ldapproxy
+
+
+def get_state_dir() -> Path:
+    return Path(os.environ.get("AGENT_STATE_DIR", "."))
+
+
+def read_env_file(path: Path) -> dict[str, str]:
+    values: dict[str, str] = {}
+    if not path.is_file():
+        return values
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in raw_line:
+            continue
+        key, val = raw_line.split("=", 1)
+        key = key.strip()
+        if key:
+            values[key] = val
+    return values
+
+
+def write_env_file_atomic(path: Path, data: dict[str, str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.parent / f".{path.name}.{os.getpid()}.{secrets.token_hex(6)}.tmp"
+    lines = [
+        f"{key}={str(value).replace(chr(13), '').replace(chr(10), '')}"
+        for key, value in data.items()
+    ]
+    content = ("\n".join(lines) + "\n") if lines else ""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0)
+    old_umask = os.umask(0o077)
+    try:
+        fd = os.open(str(tmp_path), flags, 0o600)
+        with os.fdopen(fd, "wb") as fp:
+            fp.write(content.encode("utf-8"))
+            fp.flush()
+            os.fsync(fp.fileno())
+        if os.name != "nt":
+            os.chmod(str(tmp_path), 0o600)
+        os.replace(str(tmp_path), str(path))
+    except BaseException:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    finally:
+        os.umask(old_umask)
+
+
+def rewrite_ldap_host(raw_host: str) -> str:
+    cleaned = (raw_host or "").strip()
+    if cleaned in ("127.0.0.1", "localhost"):
+        return "10.0.2.2"
+    return cleaned
+
+
+state_dir = get_state_dir()
+secrets_path = state_dir / "secrets.env"
+discovery_path = state_dir / "discovery_ldap.env"
+
+# Ensure secrets.env always exists with mode 0600 and a valid JWT_SECRET
+secrets_data = read_env_file(secrets_path)
+secrets_changed = not secrets_path.is_file()
+if not secrets_data.get("JWT_SECRET"):
+    secrets_data["JWT_SECRET"] = os.environ.get("JWT_SECRET", "").strip() or secrets.token_hex(32)
+    secrets_changed = True
+if not secrets_data.get("BOOTSTRAP_ADMIN_PASSWORD_HASH"):
+    legacy_hash = os.environ.get("BOOTSTRAP_ADMIN_PASSWORD_HASH", "").strip()
+    if legacy_hash:
+        secrets_data["BOOTSTRAP_ADMIN_PASSWORD_HASH"] = legacy_hash
+        secrets_changed = True
+
+if secrets_changed:
+    write_env_file_atomic(secrets_path, secrets_data)
+elif os.name != "nt":
+    os.chmod(str(secrets_path), 0o600)
+
+# Dynamically discover LDAP connection parameters from NS8 ldapproxy
+ldap_domain = os.environ.get("LDAP_DOMAIN", "").strip()
+if not ldap_domain:
+    discovery_data = {
+        "LDAP_MODE": "mock",
+        "LDAP_DOMAIN": "",
+        "LDAP_SCHEMA": "",
+        "LDAP_HOST": "",
+        "LDAP_PORT": "",
+        "LDAP_TLS": "false",
+        "LDAP_BASE_DN": "",
+        "LDAP_BIND_DN": "",
+        "LDAP_BIND_PASSWORD": "",
+    }
+else:
+    try:
+        domain_info = Ldapproxy().get_domain(ldap_domain)
+        if not isinstance(domain_info, dict) or not domain_info:
+            raise ValueError(f"Empty ldapproxy configuration for domain '{ldap_domain}'")
+        ldap_tls = (
+            "true"
+            if str(domain_info.get("tls", False)).strip().lower() in ("1", "true", "yes", "on")
+            else "false"
+        )
+        discovery_data = {
+            "LDAP_MODE": "ldapproxy",
+            "LDAP_DOMAIN": ldap_domain,
+            "LDAP_SCHEMA": str(domain_info.get("schema", "ad")),
+            "LDAP_HOST": rewrite_ldap_host(str(domain_info.get("host", "127.0.0.1"))),
+            "LDAP_PORT": str(domain_info.get("port", "")),
+            "LDAP_TLS": ldap_tls,
+            "LDAP_BASE_DN": str(domain_info.get("base_dn", "")),
+            "LDAP_BIND_DN": str(domain_info.get("bind_dn", "")),
+            "LDAP_BIND_PASSWORD": str(domain_info.get("bind_password", "")),
+        }
+    except Exception as exc:
+        sd_warning = getattr(agent, "SD_WARNING", "<4>")
+        print(
+            f"{sd_warning}discover-ldap: failed to resolve domain '{ldap_domain}' via ldapproxy ({exc}); "
+            "falling back to empty LDAP endpoint settings",
+            file=sys.stderr,
+        )
+        discovery_data = {
+            "LDAP_MODE": "ldapproxy",
+            "LDAP_DOMAIN": ldap_domain,
+            "LDAP_SCHEMA": "",
+            "LDAP_HOST": "",
+            "LDAP_PORT": "",
+            "LDAP_TLS": "false",
+            "LDAP_BASE_DN": "",
+            "LDAP_BIND_DN": "",
+            "LDAP_BIND_PASSWORD": "",
+        }
+
+write_env_file_atomic(discovery_path, discovery_data)

@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 
 import json
+import os
+import secrets
 import sys
+from pathlib import Path
 import agent
 
 RESTORABLE_ENV_VARS = [
@@ -13,21 +16,66 @@ RESTORABLE_ENV_VARS = [
     "APM_STATIC_DIR",
     "APM_AGENT_ARTIFACTS_DIR",
     "APM_PUBLIC_URL",
-    "JWT_SECRET",
     "LDAP_MODE",
     "LDAP_DOMAIN",
-    "LDAP_SCHEMA",
-    "LDAP_HOST",
-    "LDAP_PORT",
-    "LDAP_TLS",
-    "LDAP_BASE_DN",
-    "LDAP_BIND_DN",
-    "LDAP_BIND_PASSWORD",
     "ADMIN_GROUPS",
     "BOOTSTRAP_ADMIN_ENABLED",
     "BOOTSTRAP_ADMIN_USERNAME",
-    "BOOTSTRAP_ADMIN_PASSWORD_HASH",
 ]
+
+LEGACY_PERSISTENT_SECRET_KEYS = (
+    "JWT_SECRET",
+    "BOOTSTRAP_ADMIN_PASSWORD_HASH",
+)
+
+
+def get_secrets_path() -> Path:
+    return Path(os.environ.get("AGENT_STATE_DIR", ".")) / "secrets.env"
+
+
+def read_env_file(path: Path) -> dict[str, str]:
+    values: dict[str, str] = {}
+    if not path.is_file():
+        return values
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in raw_line:
+            continue
+        key, val = raw_line.split("=", 1)
+        key = key.strip()
+        if key:
+            values[key] = val
+    return values
+
+
+def write_env_file_atomic(path: Path, data: dict[str, str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.parent / f".{path.name}.{os.getpid()}.{secrets.token_hex(6)}.tmp"
+    lines = [
+        f"{key}={str(value).replace(chr(13), '').replace(chr(10), '')}"
+        for key, value in data.items()
+    ]
+    content = ("\n".join(lines) + "\n") if lines else ""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0)
+    old_umask = os.umask(0o077)
+    try:
+        fd = os.open(str(tmp_path), flags, 0o600)
+        with os.fdopen(fd, "wb") as fp:
+            fp.write(content.encode("utf-8"))
+            fp.flush()
+            os.fsync(fp.fileno())
+        if os.name != "nt":
+            os.chmod(str(tmp_path), 0o600)
+        os.replace(str(tmp_path), str(path))
+    except BaseException:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    finally:
+        os.umask(old_umask)
+
 
 request = json.load(sys.stdin)
 original_environment = request.get("environment", {})
@@ -35,5 +83,19 @@ original_environment = request.get("environment", {})
 for var_name in RESTORABLE_ENV_VARS:
     if var_name in original_environment:
         agent.set_env(var_name, str(original_environment[var_name]))
+
+# Migrate persistent secrets from legacy backups into state/secrets.env (0600)
+# without overwriting values already restored into state/secrets.env.
+secrets_path = get_secrets_path()
+secrets_data = read_env_file(secrets_path)
+secrets_changed = False
+for secret_key in LEGACY_PERSISTENT_SECRET_KEYS:
+    legacy_val = str(original_environment.get(secret_key) or "").strip()
+    if legacy_val and not secrets_data.get(secret_key):
+        secrets_data[secret_key] = legacy_val
+        secrets_changed = True
+
+if secrets_changed:
+    write_env_file_atomic(secrets_path, secrets_data)
 
 agent.dump_env()

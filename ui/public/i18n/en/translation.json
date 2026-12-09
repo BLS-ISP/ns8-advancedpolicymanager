@@ -38,7 +38,23 @@
     "inactive": "Inactive",
     "enabled": "Enabled",
     "disabled": "Disabled",
-    "failed": "Failed"
+    "failed": "Failed",
+    "backup": "Backup",
+    "no_backup_configured": "No backup configured",
+    "go_to_backup": "Go to Backup",
+    "backup_repository": "Repository",
+    "backup_success": "Success",
+    "backup_not_run": "Backup has not run yet",
+    "backup_error": "Error",
+    "backup_completed": "Completed",
+    "backup_duration": "Duration",
+    "backup_total_size": "Total size",
+    "backup_total_file_count": "Total file count",
+    "show_more": "Show more",
+    "backup_uncertain": "Some backups failed or are pending",
+    "system_logs": "Logs",
+    "system_logs_description": "Inspect system logs for {name}",
+    "go_to_system_logs": "Go to System logs"
   },
   "settings": {
     "title": "Settings",
@@ -89,6 +105,8 @@
     "website": "Website",
     "bug_tracker": "Bug tracker",
     "source_code": "Source code",
+    "release_notes": "Release notes",
+    "terms": "Privacy & terms",
     "authors": "Authors",
     "categories": "Categories"
   },
@@ -121,9 +139,11 @@
     "cannot_retrieve_configuration": "Cannot retrieve module configuration",
     "cannot_retrieve_status": "Cannot retrieve module status",
     "cannot_configure_module": "Cannot save module configuration",
+    "401": "Authentication required",
     "403": "Operation not authorized",
     "404": "Resource not found",
     "network_error": "Network error",
+    "network_timeout": "Network request timed out",
     "generic_error": "Something went wrong"
   }
 }

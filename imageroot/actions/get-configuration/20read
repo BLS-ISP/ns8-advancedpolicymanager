@@ -3,6 +3,7 @@
 import json
 import os
 import sys
+from pathlib import Path
 from agent.ldapproxy import Ldapproxy
 
 ADMIN_CANDIDATE_EXACT = {
@@ -27,6 +28,21 @@ def str_to_bool(value: str, default: bool = False) -> bool:
     if value is None or value == "":
         return default
     return value.strip().lower() in ("1", "true", "yes", "on")
+
+
+def read_env_file(path: Path) -> dict[str, str]:
+    values: dict[str, str] = {}
+    if not path.is_file():
+        return values
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in raw_line:
+            continue
+        key, val = raw_line.split("=", 1)
+        key = key.strip()
+        if key:
+            values[key] = val
+    return values
 
 
 def is_admin_candidate(group_name: str) -> bool:
@@ -80,6 +96,13 @@ admin_groups = os.environ.get("ADMIN_GROUPS", "Domain Admins,admins")
 bootstrap_admin_enabled = str_to_bool(os.environ.get("BOOTSTRAP_ADMIN_ENABLED"), default=True)
 bootstrap_admin_username = os.environ.get("BOOTSTRAP_ADMIN_USERNAME", "admin")
 
+secrets_path = Path(os.environ.get("AGENT_STATE_DIR", ".")) / "secrets.env"
+secrets_env = read_env_file(secrets_path)
+bootstrap_admin_password_hash = (
+    secrets_env.get("BOOTSTRAP_ADMIN_PASSWORD_HASH", "").strip()
+    or os.environ.get("BOOTSTRAP_ADMIN_PASSWORD_HASH", "").strip()
+)
+
 app_url = os.environ.get("APM_PUBLIC_URL", "")
 if not app_url and host:
     scheme = "https" if (http2https or lets_encrypt) else "http"
@@ -113,7 +136,7 @@ config = {
     "admin_groups": admin_groups,
     "bootstrap_admin_enabled": bootstrap_admin_enabled,
     "bootstrap_admin_username": bootstrap_admin_username,
-    "bootstrap_admin_password_configured": bool(os.environ.get("BOOTSTRAP_ADMIN_PASSWORD_HASH", "")),
+    "bootstrap_admin_password_configured": bool(bootstrap_admin_password_hash),
     "app_url": app_url,
     "user_domains": user_domains,
     "discovered_groups": discovered_groups,

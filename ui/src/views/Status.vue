@@ -16,6 +16,39 @@
       </cv-column>
     </cv-row>
 
+    <cv-row v-if="error.getStatus" class="mg-bottom-md">
+      <cv-column>
+        <NsInlineNotification
+          kind="error"
+          :title="$t('action.get-status')"
+          :description="error.getStatus"
+          :showCloseButton="false"
+        />
+      </cv-column>
+    </cv-row>
+
+    <cv-row v-if="error.listBackupRepositories" class="mg-bottom-md">
+      <cv-column>
+        <NsInlineNotification
+          kind="error"
+          :title="$t('action.list-backup-repositories')"
+          :description="error.listBackupRepositories"
+          :showCloseButton="false"
+        />
+      </cv-column>
+    </cv-row>
+
+    <cv-row v-if="error.listBackups" class="mg-bottom-md">
+      <cv-column>
+        <NsInlineNotification
+          kind="error"
+          :title="$t('action.list-backups')"
+          :description="error.listBackups"
+          :showCloseButton="false"
+        />
+      </cv-column>
+    </cv-row>
+
     <cv-row v-if="!loading.getConfiguration && !config.host" class="mg-bottom-md">
       <cv-column>
         <NsInlineNotification
@@ -116,14 +149,75 @@
 
       <NsInfoCard
         light
-        :title="
-          status.node
-            ? $t('status.node', { node: status.node })
-            : $t('status.installation_node')
-        "
+        :title="installationNodeTitle"
+        :titleTooltip="installationNodeTitleTooltip"
         :description="$t('status.installation_node')"
         :icon="EdgeNode32"
         :loading="loading.getStatus"
+      />
+
+      <NsBackupCard
+        :title="coreT('backup.title', $t('status.backup'))"
+        :noBackupMessage="
+          coreT('backup.no_backup_configured', $t('status.no_backup_configured'))
+        "
+        :goToBackupLabel="
+          coreT('backup.go_to_backup', $t('status.go_to_backup'))
+        "
+        :repositoryLabel="
+          coreT('backup.repository', $t('status.backup_repository'))
+        "
+        :statusLabel="coreT('common.status', $t('status.title'))"
+        :statusSuccessLabel="coreT('common.success', $t('status.backup_success'))"
+        :statusNotRunLabel="
+          coreT('backup.backup_has_not_run_yet', $t('status.backup_not_run'))
+        "
+        :statusErrorLabel="coreT('error.error', $t('status.backup_error'))"
+        :completedLabel="coreT('backup.completed', $t('status.backup_completed'))"
+        :durationLabel="coreT('backup.duration', $t('status.backup_duration'))"
+        :totalSizeLabel="
+          coreT('backup.total_size', $t('status.backup_total_size'))
+        "
+        :totalFileCountLabel="
+          coreT('backup.total_file_count', $t('status.backup_total_file_count'))
+        "
+        :backupDisabledLabel="coreT('common.disabled', $t('common.disabled'))"
+        :showMoreLabel="coreT('common.show_more', $t('status.show_more'))"
+        :multipleUncertainStatusLabel="
+          coreT(
+            'backup.some_backups_failed_or_are_pending',
+            $t('status.backup_uncertain')
+          )
+        "
+        :moduleId="instanceName"
+        :moduleUiName="instanceLabel"
+        :repositories="backupRepositories"
+        :backups="backups"
+        :loading="loading.listBackupRepositories || loading.listBackups"
+        :coreContext="core || {}"
+        light
+      />
+
+      <NsSystemLogsCard
+        :title="coreT('system_logs.card_title', $t('status.system_logs'))"
+        :description="
+          coreT(
+            'system_logs.card_description',
+            $t('status.system_logs_description', {
+              name: instanceLabel || instanceName,
+            }),
+            {
+              name: instanceLabel || instanceName,
+            }
+          )
+        "
+        :buttonLabel="
+          coreT('system_logs.card_button_label', $t('status.go_to_system_logs'))
+        "
+        :router="core ? core.$router : null"
+        context="module"
+        :moduleId="instanceName"
+        light
       />
     </div>
 
@@ -227,6 +321,10 @@ export default {
   },
   data() {
     return {
+      q: {
+        page: "status",
+      },
+      urlCheckInterval: null,
       Application32,
       Events32,
       EdgeNode32,
@@ -244,18 +342,73 @@ export default {
       status: {
         instance: "",
         node: null,
+        node_ui_name: "",
         services: [],
         images: [],
         volumes: [],
       },
+      backupRepositories: [],
+      backups: [],
       loading: {
         getStatus: false,
         getConfiguration: false,
+        listBackupRepositories: false,
+        listBackups: false,
+      },
+      error: {
+        getStatus: "",
+        listBackupRepositories: "",
+        listBackups: "",
       },
     };
   },
   computed: {
     ...mapState(["instanceName", "instanceLabel", "core"]),
+    installationNodeTitle() {
+      if (this.status && this.status.node) {
+        if (this.status.node_ui_name) {
+          return this.status.node_ui_name;
+        }
+        return this.$t("status.node", { node: this.status.node });
+      }
+      return this.$t("status.installation_node");
+    },
+    installationNodeTitleTooltip() {
+      if (this.status && this.status.node && this.status.node_ui_name) {
+        return this.$t("status.node", { node: this.status.node });
+      }
+      return "";
+    },
+  },
+  beforeRouteEnter(toRoute, fromRoute, next) {
+    next((vm) => {
+      try {
+        if (
+          window.parent &&
+          window.parent.core &&
+          window.parent.core.$route &&
+          window.parent.core.$router
+        ) {
+          vm.watchQueryData(vm);
+          vm.urlCheckInterval = vm.initUrlBindingForApp(vm, vm.q.page);
+        }
+      } catch (_) {
+        // Standalone preview without NS8 parent frame
+      }
+    });
+  },
+  beforeRouteLeave(toRoute, fromRoute, next) {
+    if (this.urlCheckInterval) {
+      clearInterval(this.urlCheckInterval);
+      this.urlCheckInterval = null;
+    }
+    next();
+  },
+  beforeDestroy() {
+    if (this.urlCheckInterval) {
+      clearInterval(this.urlCheckInterval);
+      this.urlCheckInterval = null;
+    }
   },
   watch: {
     instanceName: {
@@ -264,21 +417,36 @@ export default {
         if (val && this.core && this.core.$root) {
           this.getStatus();
           this.getConfiguration();
+          this.listBackupRepositories();
         }
       },
     },
   },
   methods: {
+    coreT(key, fallback, params) {
+      if (this.core && typeof this.core.$t === "function") {
+        return params ? this.core.$t(key, params) : this.core.$t(key);
+      }
+      return fallback;
+    },
     openPolicyWebApp() {
       if (this.config.app_url) {
         window.open(this.config.app_url, "_blank", "noopener,noreferrer");
       }
     },
     goToSettings() {
-      this.$router.push("/settings");
+      if (this.core && this.core.$router && this.instanceName) {
+        this.goToAppPage(this.instanceName, "settings");
+      } else if (this.$route.path !== "/settings") {
+        this.$router.push("/settings").catch(() => {});
+      }
     },
     async getStatus() {
+      if (!this.core || !this.core.$root) {
+        return;
+      }
       this.loading.getStatus = true;
+      this.error.getStatus = "";
       const taskAction = "get-status";
       const eventId = this.getUuid();
 
@@ -303,15 +471,14 @@ export default {
       );
 
       if (err) {
+        console.error(`error creating task ${taskAction}`, err);
+        this.error.getStatus = this.getErrorMessage(err);
         this.loading.getStatus = false;
-        this.createErrorNotificationForApp(
-          err,
-          this.$t("task.cannot_create_task", { action: taskAction })
-        );
       }
     },
     getStatusAborted(taskResult, taskContext) {
       console.error(`${taskContext.action} aborted`, taskResult);
+      this.error.getStatus = this.$t("error.generic_error");
       this.loading.getStatus = false;
     },
     getStatusCompleted(taskContext, taskResult) {
@@ -321,6 +488,9 @@ export default {
       this.loading.getStatus = false;
     },
     async getConfiguration() {
+      if (!this.core || !this.core.$root) {
+        return;
+      }
       this.loading.getConfiguration = true;
       const taskAction = "get-configuration";
       const eventId = this.getUuid();
@@ -365,6 +535,118 @@ export default {
         };
       }
       this.loading.getConfiguration = false;
+    },
+    async listBackupRepositories() {
+      if (!this.core || !this.core.$root) {
+        return;
+      }
+      this.loading.listBackupRepositories = true;
+      this.error.listBackupRepositories = "";
+      const taskAction = "list-backup-repositories";
+      const eventId = this.getUuid();
+
+      this.core.$root.$once(
+        `${taskAction}-aborted-${eventId}`,
+        this.listBackupRepositoriesAborted
+      );
+      this.core.$root.$once(
+        `${taskAction}-completed-${eventId}`,
+        this.listBackupRepositoriesCompleted
+      );
+
+      const [err] = await to(
+        this.createClusterTaskForApp({
+          action: taskAction,
+          extra: {
+            title: this.$t("action." + taskAction),
+            isNotificationHidden: true,
+            eventId,
+          },
+        })
+      );
+
+      if (err) {
+        console.error(`error creating task ${taskAction}`, err);
+        this.error.listBackupRepositories = this.getErrorMessage(err);
+        this.loading.listBackupRepositories = false;
+      }
+    },
+    listBackupRepositoriesAborted(taskResult, taskContext) {
+      console.error(`${taskContext.action} aborted`, taskResult);
+      this.error.listBackupRepositories = this.$t("error.generic_error");
+      this.loading.listBackupRepositories = false;
+    },
+    listBackupRepositoriesCompleted(taskContext, taskResult) {
+      const repositories =
+        taskResult &&
+        taskResult.output &&
+        Array.isArray(taskResult.output.repositories)
+          ? [...taskResult.output.repositories].sort(
+              this.sortByProperty("name")
+            )
+          : [];
+      this.backupRepositories = repositories;
+      this.loading.listBackupRepositories = false;
+      this.listBackups();
+    },
+    async listBackups() {
+      if (!this.core || !this.core.$root) {
+        return;
+      }
+      this.loading.listBackups = true;
+      this.error.listBackups = "";
+      const taskAction = "list-backups";
+      const eventId = this.getUuid();
+
+      this.core.$root.$once(
+        `${taskAction}-aborted-${eventId}`,
+        this.listBackupsAborted
+      );
+      this.core.$root.$once(
+        `${taskAction}-completed-${eventId}`,
+        this.listBackupsCompleted
+      );
+
+      const [err] = await to(
+        this.createClusterTaskForApp({
+          action: taskAction,
+          extra: {
+            title: this.$t("action." + taskAction),
+            isNotificationHidden: true,
+            eventId,
+          },
+        })
+      );
+
+      if (err) {
+        console.error(`error creating task ${taskAction}`, err);
+        this.error.listBackups = this.getErrorMessage(err);
+        this.loading.listBackups = false;
+      }
+    },
+    listBackupsAborted(taskResult, taskContext) {
+      console.error(`${taskContext.action} aborted`, taskResult);
+      this.error.listBackups = this.$t("error.generic_error");
+      this.loading.listBackups = false;
+    },
+    listBackupsCompleted(taskContext, taskResult) {
+      const backups =
+        taskResult &&
+        taskResult.output &&
+        Array.isArray(taskResult.output.backups)
+          ? [...taskResult.output.backups].sort(this.sortByProperty("name"))
+          : [];
+
+      for (const backup of backups) {
+        const repo = this.backupRepositories.find(
+          (r) => r.id == backup.repository
+        );
+        if (repo) {
+          backup.repoName = repo.name;
+        }
+      }
+      this.backups = backups;
+      this.loading.listBackups = false;
     },
   },
 };
